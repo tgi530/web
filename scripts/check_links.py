@@ -2,13 +2,14 @@
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urldefrag
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from time import sleep
 import os
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+ZOOM_SHORT_LINK = "https://tinyurl.com/530zoom"
 
 
 class Page(HTMLParser):
@@ -29,7 +30,33 @@ class Page(HTMLParser):
                 self.links.add(value)
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def check_zoom_redirect(url):
+    """Validate the short link points to Zoom without requesting the meeting URL."""
+    opener = build_opener(NoRedirect())
+    try:
+        with opener.open(Request(url, headers={"User-Agent": "TGI530-LinkCheck/1.0"}),
+                         timeout=20):
+            return "expected a redirect to Zoom, received a non-redirect response"
+    except HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            location = urlsplit(exc.headers.get("Location", ""))
+            host = (location.hostname or "").lower()
+            if location.scheme == "https" and (host == "zoom.us" or host.endswith(".zoom.us")):
+                return None
+            return "short link redirects somewhere other than HTTPS Zoom"
+        return f"HTTP {exc.code} from short-link provider"
+    except (URLError, TimeoutError, OSError, ValueError) as exc:
+        return type(exc).__name__
+
+
 def check_remote(url):
+    if url == ZOOM_SHORT_LINK:
+        return check_zoom_redirect(url)
     # GET (not HEAD) catches servers that reject HEAD. Only sample the response.
     # No cookies, scripts, referrer, form submissions or analytics events.
     for attempt in range(3):
@@ -87,7 +114,7 @@ def main():
             if error:
                 failures.append(f"{url}: {error} (broken or not verifiable)")
             else:
-                print(f"OK {url}")
+                print(f"OK {url}" + (" (Zoom redirect only; meeting not accessed)" if url == ZOOM_SHORT_LINK else ""))
     else:
         skipped += len(external)
     summary = f"Checked {checked} local/HTTP targets; skipped {skipped} contact/data/offline targets."
