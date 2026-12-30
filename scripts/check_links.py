@@ -1,7 +1,7 @@
 """Check links in index.html without submitting forms or executing scripts."""
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urldefrag
+from urllib.parse import unquote, urlsplit, urldefrag, urljoin
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from time import sleep
@@ -36,22 +36,35 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def check_zoom_redirect(url):
-    """Validate the short link points to Zoom without requesting the meeting URL."""
+    """Follow only HTTPS TinyURL redirects; stop before accessing Zoom."""
     opener = build_opener(NoRedirect())
-    try:
-        with opener.open(Request(url, headers={"User-Agent": "TGI530-LinkCheck/1.0"}),
-                         timeout=20):
-            return "expected a redirect to Zoom, received a non-redirect response"
-    except HTTPError as exc:
-        if exc.code in (301, 302, 303, 307, 308):
-            location = urlsplit(exc.headers.get("Location", ""))
+    current = url
+    seen = set()
+    for _ in range(5):
+        if current in seen:
+            return "short-link redirect loop"
+        seen.add(current)
+        try:
+            with opener.open(Request(current, headers={"User-Agent": "TGI530-LinkCheck/1.0"}),
+                             timeout=20):
+                return "short-link provider returned a landing page; manual verification required"
+        except HTTPError as exc:
+            if exc.code not in (301, 302, 303, 307, 308):
+                return f"HTTP {exc.code} from short-link provider"
+            next_url = urljoin(current, exc.headers.get("Location", ""))
+            location = urlsplit(next_url)
             host = (location.hostname or "").lower()
-            if location.scheme == "https" and (host == "zoom.us" or host.endswith(".zoom.us")):
+            if location.scheme != "https":
+                return f"short link uses a non-HTTPS redirect ({host})"
+            if host == "zoom.us" or host.endswith(".zoom.us"):
                 return None
-            return "short link redirects somewhere other than HTTPS Zoom"
-        return f"HTTP {exc.code} from short-link provider"
-    except (URLError, TimeoutError, OSError, ValueError) as exc:
-        return type(exc).__name__
+            if host in ("tinyurl.com", "www.tinyurl.com"):
+                current = next_url
+                continue
+            return f"short link redirects to unexpected host ({host})"
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            return type(exc).__name__
+    return "too many redirects at short-link provider"
 
 
 def check_remote(url):
